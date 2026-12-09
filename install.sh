@@ -16,11 +16,37 @@
 #  que este archivo no hay que tocarlo al publicar una versión nueva.
 #
 #  macOS: funciona igual (conda/smina/ADFRsuite tienen build de Mac), con una
-#  salvedad en Apple Silicon — ver la nota de Capa B en scripts/instalar_entorno.sh
-#  (smina de bioconda no tiene build nativo arm64 todavía; se instala vía
-#  Rosetta 2, que este instalador ofrece activar si hace falta).
+#  salvedad en Apple Silicon: smina (conda-forge) ya es nativo, pero ADFRsuite
+#  sólo trae build Intel y corre vía Rosetta 2 (el instalador la activa si falta).
 # ============================================================================
 set -euo pipefail
+
+# Pone la app nueva (RAIZ, ya desempaquetada) en DEST. Si algo falla a medias, deja la
+# instalación anterior en pie y devuelve 1.
+#
+# El caso real es el disco lleno: RAIZ vive en un directorio temporal y DEST en el home, que
+# suele ser otro disco, y `mv` entre discos COPIA y luego borra. Con el disco lleno la copia
+# se queda a medias. Antes el script movía la instalación a .anterior y copiaba sin vuelta
+# atrás, así que quien actualizaba con el disco lleno se quedaba con la app rota y sin la
+# versión que ya funcionaba, aunque el comentario de arriba decía lo contrario.
+#
+# Cada orden lleva su `||`: esta función se llama dentro de un `if`, donde `set -e` no actúa.
+reemplazar_instalacion() {
+  local RAIZ="$1" DEST="$2"
+  rm -rf "$DEST.anterior"
+  if [ -d "$DEST" ]; then
+    mv "$DEST" "$DEST.anterior" || return 1       # un renombrado en el mismo disco: no copia
+  fi
+  if mkdir -p "$(dirname "$DEST")" && mv "$RAIZ" "$DEST"; then
+    rm -rf "$DEST.anterior"
+    return 0
+  fi
+  rm -rf "$DEST"                                   # lo que haya quedado a medias
+  if [ -d "$DEST.anterior" ]; then
+    mv "$DEST.anterior" "$DEST"
+  fi
+  return 1
+}
 
 main() {
   local PAQUETE="${AXD_PAQUETE:-https://github.com/AxoResearch/axolotl-docking-releases/releases/latest/download/axolotl-docking.tar.gz}"
@@ -47,7 +73,7 @@ main() {
       ;;
     Darwin)
       echo "${A}· macOS detectado.${N} El pipeline de docking funciona igual (conda + smina + ADFRsuite"
-      echo "  tienen build de Mac); en Apple Silicon, smina corre vía Rosetta 2 (ver más abajo)."
+      echo "  tienen build de Mac); en Apple Silicon, ADFRsuite corre vía Rosetta 2."
       ;;
     *)
       echo "✘ Esto se instala en WSL, Linux nativo o macOS. '$SO' no está soportado."; exit 1 ;;
@@ -107,8 +133,8 @@ main() {
       echo "  suele ser una descarga cortada o un portal de wifi que devolvió otra página."
       exit 1
     fi
-    # Se desempaqueta aparte y se mueve al final: si algo falla a medias, la instalación
-    # anterior sigue en pie en vez de quedar medio sobrescrita.
+    # Se desempaqueta aparte y se mueve al final (reemplazar_instalacion): si algo falla a
+    # medias, la instalación anterior se restaura en vez de quedar medio sobrescrita.
     mkdir -p "$TMP/x"
     tar -xzf "$TMP/app.tar.gz" -C "$TMP/x"
     local RAIZ="$TMP/x"
@@ -122,11 +148,14 @@ main() {
       exit 1
     fi
     # los proyectos del usuario NO viven aquí dentro, así que es seguro reemplazar
-    rm -rf "$DEST.anterior"
-    [ -d "$DEST" ] && mv "$DEST" "$DEST.anterior"
-    mkdir -p "$(dirname "$DEST")"
-    mv "$RAIZ" "$DEST"
-    rm -rf "$DEST.anterior"
+    if ! reemplazar_instalacion "$RAIZ" "$DEST"; then
+      echo "${A}✘ No pude copiar la app a $DEST.${N} Lo más probable es que no quede espacio en el disco."
+      if [ -d "$DEST" ]; then
+        echo "  Se conservó la versión que ya tenías: sigue funcionando."
+      fi
+      echo "  Libera espacio y vuelve a correr este mismo instalador."
+      exit 1
+    fi
   fi
   chmod +x "$DEST/bin/"* "$DEST/scripts/"*.sh "$DEST/"*.sh 2>/dev/null || true
 
@@ -152,7 +181,7 @@ main() {
     cat >> "$RC" <<'BLOQUE'
 
 # >>> axolotl-docking >>>
-# ADFRsuite y smina van AL FINAL: ADFRsuite trae su propio "python" 2.7 que taparía al de conda
+# ADFRsuite (y tools/bin) van AL FINAL: ADFRsuite trae su propio "python" 2.7 que taparía al de conda
 export PATH="$HOME/.local/bin:$PATH:$HOME/tools/bin:$HOME/tools/ADFRsuite-1.0/bin"
 alias dock='Docking'
 # <<< axolotl-docking <<<
